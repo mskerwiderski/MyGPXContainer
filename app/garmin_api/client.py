@@ -1,8 +1,8 @@
 """Garmin Connect client - the MyCommons building block `garmin_api`.
 
-Shared by MyFITContainer (app/garmin_api/), Garmin MCP (garmin_mcp/garmin_api/)
-and MyGPXContainer (app/garmin_api/); never edit a copy, change it in MyCommons
-and sync.
+Shared by MyFITContainer (app/garmin_api/), Garmin MCP (garmin_mcp/garmin_api/),
+MyGPXContainer (app/garmin_api/) and MyWorkoutCreator (app/garmin_api/); never
+edit a copy, change it in MyCommons and sync.
 Merged on 2026-10-28 from MyFITContainer's app/garmin_client.py (originally
 ported from MyActivitySync app/sync/garmin.py) and Garmin MCP's copy of it.
 
@@ -15,6 +15,8 @@ Get: GET /activitylist-service/.../activities (list) and
 GET /download-service/files/activity/{id} (ZIP with the original FIT).
 Courses and sending them to devices: course-service, device-service (since
 1.1.0, MyGPXContainer).
+Workouts: workout-service (create, read and replace since 1.3.0, delete,
+schedule); power zones per sport: biometric-service (1.3.0, MyWorkoutCreator).
 `fit_tool` is imported lazily, only for uploading weight (_build_weight_fit).
 """
 
@@ -271,6 +273,18 @@ class GarminClient:
         j = r.json()
         return j if isinstance(j, list) else []
 
+    async def power_zones(self) -> list[dict]:
+        """Power zones per sport (/biometric-service/powerZones/sports/all):
+        each entry has sport (CYCLING, RUNNING, ROWING ...),
+        functionalThresholdPower in watts and zone1Floor..zone7Floor."""
+        r = await self._http.get(
+            f"{CONNECT_API}/biometric-service/powerZones/sports/all",
+            headers=await self._bearer())
+        if r.status_code != 200:
+            raise GarminError(f"powerZones HTTP {r.status_code}")
+        j = r.json()
+        return j if isinstance(j, list) else []
+
     # ---------- API: gear (v2; endpoints captured live 2026-06-18) ----------
 
     async def _bearer(self, content_type: bool = False) -> dict:
@@ -383,6 +397,32 @@ class GarminClient:
         if not isinstance(wid, int):
             raise GarminError(f"create_workout: no workoutId in response {r.text[:160]}")
         return wid
+
+    async def get_workout(self, workout_id: int) -> dict | None:
+        """One workout of the library with its segments and steps (GET
+        workout-service/workout/{id}); None when it does not exist (404)."""
+        r = await self._http.get(
+            f"{CONNECT_API}/workout-service/workout/{workout_id}",
+            headers=await self._bearer())
+        if r.status_code == 404:
+            return None
+        if r.status_code != 200:
+            raise GarminError(f"get_workout HTTP {r.status_code}: {r.text[:160]}")
+        j = r.json()
+        return j if isinstance(j, dict) else None
+
+    async def update_workout(self, workout_id: int, body: dict) -> None:
+        """Replaces a workout of the library (PUT workout-service/workout/
+        {id}); its calendar entries stay. `body` is a whole workout as for
+        create_workout - the workoutId is set here. Verified live 2026-12-16:
+        Garmin hands out new step ids on every update and does not recompute
+        estimatedDurationInSecs, so the caller sends it."""
+        r = await self._http.put(
+            f"{CONNECT_API}/workout-service/workout/{workout_id}",
+            headers=await self._bearer(content_type=True),
+            content=json.dumps({**body, "workoutId": workout_id}))
+        if r.status_code not in (200, 204):
+            raise GarminError(f"update_workout HTTP {r.status_code}: {r.text[:160]}")
 
     async def delete_workout(self, workout_id: int) -> None:
         """Removes a workout from the library (404 = already gone)."""
